@@ -4,8 +4,14 @@ use eframe::egui::{
     epaint::{text::Fonts, FontColorTransferFunction, TextOptions},
     FontDefinitions,
 };
-use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageFormat, Rgb, RgbImage};
-use std::{collections::BTreeMap, path::Path};
+use image::{
+    codecs::{jpeg::JpegEncoder, webp::WebPEncoder},
+    DynamicImage, ImageFormat, Rgb, RgbImage,
+};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
 const MAX_PIXELS: usize = 32_000_000;
 
@@ -13,6 +19,7 @@ const MAX_PIXELS: usize = 32_000_000;
 pub enum Format {
     Png,
     Jpeg,
+    WebP,
 }
 
 impl Format {
@@ -20,6 +27,7 @@ impl Format {
         match self {
             Self::Png => "png",
             Self::Jpeg => "jpg",
+            Self::WebP => "webp",
         }
     }
 
@@ -27,6 +35,7 @@ impl Format {
         match self {
             Self::Png => &["png"],
             Self::Jpeg => &["jpg", "jpeg"],
+            Self::WebP => &["webp"],
         }
     }
 
@@ -34,6 +43,7 @@ impl Format {
         match self {
             Self::Png => "PNG",
             Self::Jpeg => "JPEG",
+            Self::WebP => "WebP",
         }
     }
 }
@@ -41,6 +51,15 @@ impl Format {
 pub fn render(
     doc: &Document,
     selection: Option<Selection>,
+    definitions: FontDefinitions,
+) -> Result<RgbImage, String> {
+    render_selection(doc, selection, None, definitions)
+}
+
+pub fn render_selection(
+    doc: &Document,
+    selection: Option<Selection>,
+    mask: Option<&HashSet<(usize, usize)>>,
     definitions: FontDefinitions,
 ) -> Result<RgbImage, String> {
     let (left, top, right, bottom) = selection.map_or(
@@ -70,7 +89,12 @@ pub fn render(
         .is_some_and(|sauce| sauce.flags() & 1 != 0);
     for y in top..=bottom {
         for x in left..=right {
-            let cell = *doc.canvas.get(x, y).ok_or("Cell is outside the canvas")?;
+            let source = doc.canvas.get(x, y).ok_or("Cell is outside the canvas")?;
+            let cell = if mask.map_or(true, |mask| mask.contains(&(x, y))) {
+                *source
+            } else {
+                ansi_core::canvas::Cell::default()
+            };
             if !masks.contains_key(&cell.ch) {
                 if masks.len() == 256 {
                     masks.clear();
@@ -134,6 +158,12 @@ pub fn save(path: &Path, image: RgbImage, format: Format) -> Result<(), String> 
             Format::Jpeg => {
                 JpegEncoder::new_with_quality(file.as_file_mut(), 90).encode_image(&image)?
             }
+            Format::WebP => WebPEncoder::new_lossless(file.as_file_mut()).encode(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                image::ExtendedColorType::Rgb8,
+            )?,
         }
         file.as_file().sync_all()?;
         file.persist(path)?;
@@ -217,17 +247,18 @@ mod tests {
     }
 
     #[test]
-    fn png_and_jpeg_are_valid_images_and_failed_exports_preserve_files() {
+    fn exports_are_valid_images_and_failed_exports_preserve_files() {
         let directory = tempfile::tempdir().unwrap();
-        let pixels = RgbImage::from_pixel(18, 32, Rgb([24, 96, 192]));
-        for format in [Format::Png, Format::Jpeg] {
+        let mut pixels = RgbImage::from_pixel(18, 32, Rgb([24, 96, 192]));
+        pixels.put_pixel(3, 5, Rgb([255, 255, 0]));
+        for format in [Format::Png, Format::Jpeg, Format::WebP] {
             let path = directory.path().join(format!("art.{}", format.extension()));
             std::fs::write(&path, b"previous file").unwrap();
             save(&path, pixels.clone(), format).unwrap();
             let decoded = image::open(&path).unwrap().to_rgb8();
             assert_eq!(decoded.dimensions(), pixels.dimensions());
             match format {
-                Format::Png => assert_eq!(decoded, pixels),
+                Format::Png | Format::WebP => assert_eq!(decoded, pixels),
                 Format::Jpeg => {
                     for (actual, expected) in
                         decoded.get_pixel(9, 16).0.into_iter().zip([24, 96, 192])
@@ -247,6 +278,6 @@ mod tests {
             Format::Png
         )
         .is_err());
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 4);
     }
 }

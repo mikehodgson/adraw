@@ -45,8 +45,8 @@ Run from the project root in PowerShell:
 $compiler = .\packaging\Get-InnoSetup.ps1 -Destination "$PWD\target\tools\innosetup"
 .\packaging\Build-Release.ps1 -InnoCompiler $compiler
 .\packaging\Test-Installer.ps1 `
-  -Installer "$PWD\target\dist\adraw-0.5.1-windows-x64-setup.exe" `
-  -PortableZip "$PWD\target\dist\adraw-0.5.1-windows-x64.zip"
+  -Installer "$PWD\target\dist\adraw-0.6.0-windows-x64-setup.exe" `
+  -PortableZip "$PWD\target\dist\adraw-0.6.0-windows-x64.zip"
 ```
 
 The compiler helper downloads pinned Inno Setup 6.7.4, verifies its SHA-256
@@ -99,11 +99,11 @@ to refresh and check the lockfile, and commit the changes to `main`. Then:
 ```powershell
 gh auth setup-git
 git push origin main
-git tag -a v0.5.1 -m "ADraw 0.5.1"
-git push origin v0.5.1
+git tag -a v0.6.0 -m "ADraw 0.6.0"
+git push origin v0.6.0
 ```
 
-Use the new version in place of `0.5.1`. The
+Use the new version in place of `0.6.0`. The
 [release workflow](.github/workflows/release.yml) runs for pushed version tags
 with or without the `v` prefix, including prerelease tags. The tag must match
 the Cargo version, or packaging fails rather than publishing a mislabeled
@@ -235,6 +235,7 @@ use the product name **ADraw**.
 | [ans_io.rs](crates/ansi_core/src/ans_io.rs) | Byte-oriented ANSI parsing, serialization, and cropped exports. |
 | [tdf.rs](crates/ansi_core/src/tdf.rs) | Bounded TheDraw font parsing and character-cell text rendering. |
 | [main.rs](crates/ansi_editor/src/main.rs) | Menus, dialogs, palette/font pickers, editing input, selections, clipboard, and viewport zoom. |
+| [mcp.rs](crates/ansi_editor/src/mcp.rs) | Stdio MCP protocol, in-memory drawing session, bounded tool operations, previews, and workspace-confined file access. |
 | [font_library.rs](crates/ansi_editor/src/font_library.rs) | Persistent, validated TDF imports and startup font-library loading. |
 | [updates.rs](crates/ansi_editor/src/updates.rs) | Background official-release checks and dismissible download notifications. |
 | [image_export.rs](crates/ansi_editor/src/image_export.rs) | Bounded native-resolution PNG/JPEG rendering and atomic export writes. |

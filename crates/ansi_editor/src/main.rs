@@ -6,6 +6,7 @@ mod glyph;
 mod image_export;
 #[cfg(target_os = "macos")]
 mod macos_open;
+mod mcp;
 mod minimap;
 mod updates;
 
@@ -26,6 +27,7 @@ use egui_material_icons::icons::{
     ICON_SWAP_HORIZ, ICON_SYNC_ALT, ICON_WEST, ICON_ZOOM_IN, ICON_ZOOM_OUT,
 };
 use egui_material_icons::MaterialIcon;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 const MINIMAP_DEFAULT_WIDTH: f32 = 180.0;
@@ -73,7 +75,13 @@ struct Editor {
     cursor: (usize, usize),
     picker_open: bool,
     selecting: bool,
+    lasso_selecting: bool,
     selection: Option<Selection>,
+    selection_mask: Option<HashSet<(usize, usize)>>,
+    /// Where the latest gesture of a masked selection began and ended, so a
+    /// follow-drag gradient keeps its direction. Ignored without a mask.
+    selection_stroke: ((usize, usize), (usize, usize)),
+    selection_gesture: Option<SelectionGesture>,
     selection_drag: Option<SelectionDrag>,
     /// RGB picker target and history revision of its latest selection recolor.
     recolor_merge: Option<(RgbTarget, u64)>,
@@ -179,6 +187,35 @@ impl Selection {
     }
 }
 
+fn add_selection_line(
+    cells: &mut HashSet<(usize, usize)>,
+    from: (usize, usize),
+    to: (usize, usize),
+) {
+    let (mut x, mut y) = (from.0 as isize, from.1 as isize);
+    let (end_x, end_y) = (to.0 as isize, to.1 as isize);
+    let dx = (end_x - x).abs();
+    let sx = if x < end_x { 1 } else { -1 };
+    let dy = -(end_y - y).abs();
+    let sy = if y < end_y { 1 } else { -1 };
+    let mut error = dx + dy;
+    loop {
+        cells.insert((x as usize, y as usize));
+        if (x, y) == (end_x, end_y) {
+            break;
+        }
+        let twice_error = 2 * error;
+        if twice_error >= dy {
+            error += dy;
+            x += sx;
+        }
+        if twice_error <= dx {
+            error += dx;
+            y += sy;
+        }
+    }
+}
+
 /// Which way selection gradients run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum GradientDirection {
@@ -191,12 +228,28 @@ enum GradientDirection {
 
 /// The most recent selection gradient, so changing its direction can
 /// replace it within the same undo step.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct LastGradient {
     pick: GradientPick,
     start: Color,
     selection: Selection,
+    selection_mask: Option<HashSet<(usize, usize)>>,
     revision: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectionTool {
+    Rectangle,
+    Lasso,
+}
+
+struct SelectionGesture {
+    tool: SelectionTool,
+    start: (usize, usize),
+    last: (usize, usize),
+    additive: bool,
+    base: HashSet<(usize, usize)>,
+    painted: HashSet<(usize, usize)>,
 }
 
 struct SelectionDrag {
@@ -204,14 +257,25 @@ struct SelectionDrag {
     destination: Selection,
     anchor: (usize, usize),
     cells: Vec<Cell>,
+    mask: Option<HashSet<(usize, usize)>>,
 }
 
 impl SelectionDrag {
     fn preview_cell(&self, x: usize, y: usize) -> Option<Cell> {
-        if self.destination.contains(x, y) {
+        let (source_left, source_top, _, _) = self.source.bounds();
+        let (destination_left, destination_top, _, _) = self.destination.bounds();
+        if self.destination.contains(x, y)
+            && self.mask.as_ref().map_or(true, |mask| {
+                mask.contains(&(x - destination_left, y - destination_top))
+            })
+        {
             let (left, top, right, _) = self.destination.bounds();
             Some(self.cells[(y - top) * (right - left + 1) + x - left])
-        } else if self.source.contains(x, y) {
+        } else if self.source.contains(x, y)
+            && self.mask.as_ref().map_or(true, |mask| {
+                mask.contains(&(x - source_left, y - source_top))
+            })
+        {
             Some(Cell::default())
         } else {
             None
@@ -265,7 +329,11 @@ impl Default for Editor {
             cursor: (0, 0),
             picker_open: false,
             selecting: false,
+            lasso_selecting: false,
             selection: None,
+            selection_mask: None,
+            selection_stroke: ((0, 0), (0, 0)),
+            selection_gesture: None,
             selection_drag: None,
             recolor_merge: None,
             gradient_direction: GradientDirection::default(),
@@ -521,6 +589,7 @@ impl Editor {
             start: (x, y),
             end: (x + text.width - 1, y + text.height - 1),
         });
+        self.selection_mask = None;
         Ok(())
     }
 
@@ -557,6 +626,7 @@ impl Editor {
                 self.dirty = false;
                 self.cursor = (0, 0);
                 self.selection = None;
+                self.selection_mask = None;
                 self.selection_drag = None;
             }
             Err(error) => self.message = Some(error.to_string()),
@@ -588,6 +658,7 @@ impl Editor {
                 self.dirty = false;
                 self.cursor = (0, 0);
                 self.selection = None;
+                self.selection_mask = None;
                 self.selection_drag = None;
             }
             Err(error) => self.message = Some(error),
@@ -617,12 +688,24 @@ impl Editor {
     }
 
     fn selection_bytes(&self) -> Result<Vec<u8>, String> {
-        let (left, top, right, bottom) = self.selection.ok_or("Select an area first")?.bounds();
+        let selection = self.selection.ok_or("Select an area first")?;
+        let (left, top, right, bottom) = selection.bounds();
         if right >= self.doc.canvas.width() || bottom >= self.doc.canvas.height() {
             return Err("Selection is outside the canvas".into());
         }
+        let mut doc = Document {
+            canvas: self.doc.canvas.clone(),
+            sauce: self.doc.sauce.clone(),
+        };
+        for y in top..=bottom {
+            for x in left..=right {
+                if !self.is_cell_selected(x, y) {
+                    doc.canvas.set(x, y, Cell::default());
+                }
+            }
+        }
         ans_io::save_region(
-            &self.doc,
+            &doc,
             self.encoding,
             left,
             top,
@@ -677,7 +760,12 @@ impl Editor {
 
     fn rendered_image(&self, ctx: &egui::Context) -> Result<image::RgbImage, String> {
         let definitions = ctx.fonts(|fonts| fonts.definitions().clone());
-        image_export::render(&self.doc, self.selection, definitions)
+        image_export::render_selection(
+            &self.doc,
+            self.selection,
+            self.selection_mask.as_ref(),
+            definitions,
+        )
     }
 
     fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
@@ -701,7 +789,118 @@ impl Editor {
         self.cursor.0 = self.cursor.0.min(self.doc.canvas.width() - 1);
         self.cursor.1 = self.cursor.1.min(self.doc.canvas.height() - 1);
         self.selection = None;
+        self.selection_mask = None;
+        self.selection_gesture = None;
         self.selection_drag = None;
+    }
+
+    fn is_cell_selected(&self, x: usize, y: usize) -> bool {
+        self.selection
+            .is_some_and(|selection| selection.contains(x, y))
+            && self
+                .selection_mask
+                .as_ref()
+                .map_or(true, |mask| mask.contains(&(x, y)))
+    }
+
+    fn selected_cells(&self, selection: Selection) -> HashSet<(usize, usize)> {
+        if let Some(mask) = &self.selection_mask {
+            mask.iter()
+                .copied()
+                .filter(|&(x, y)| selection.contains(x, y))
+                .collect()
+        } else {
+            let (left, top, right, bottom) = selection.bounds();
+            (top..=bottom)
+                .flat_map(|y| (left..=right).map(move |x| (x, y)))
+                .collect()
+        }
+    }
+
+    fn set_mask_selection(
+        &mut self,
+        cells: HashSet<(usize, usize)>,
+        stroke: ((usize, usize), (usize, usize)),
+    ) {
+        self.selection_stroke = stroke;
+        if cells.is_empty() {
+            self.selection = None;
+            self.selection_mask = None;
+            return;
+        }
+        let left = cells.iter().map(|&(x, _)| x).min().unwrap();
+        let top = cells.iter().map(|&(_, y)| y).min().unwrap();
+        let right = cells.iter().map(|&(x, _)| x).max().unwrap();
+        let bottom = cells.iter().map(|&(_, y)| y).max().unwrap();
+        self.selection = Some(Selection {
+            start: (left, top),
+            end: (right, bottom),
+        });
+        self.selection_mask = Some(cells);
+    }
+
+    fn begin_selection_gesture(&mut self, point: (usize, usize), additive: bool) {
+        let tool = if self.lasso_selecting {
+            SelectionTool::Lasso
+        } else {
+            SelectionTool::Rectangle
+        };
+        let base = if additive {
+            self.selection
+                .map(|selection| self.selected_cells(selection))
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
+        self.selection_gesture = Some(SelectionGesture {
+            tool,
+            start: point,
+            last: point,
+            additive,
+            base,
+            painted: HashSet::from([point]),
+        });
+        self.update_selection_gesture(point);
+    }
+
+    fn update_selection_gesture(&mut self, point: (usize, usize)) {
+        let Some(gesture) = &mut self.selection_gesture else {
+            return;
+        };
+        if gesture.tool == SelectionTool::Lasso {
+            add_selection_line(&mut gesture.painted, gesture.last, point);
+        }
+        gesture.last = point;
+        if gesture.tool == SelectionTool::Rectangle && !gesture.additive {
+            self.selection = Some(Selection {
+                start: gesture.start,
+                end: point,
+            });
+            self.selection_mask = None;
+        } else {
+            let stroke = (gesture.start, point);
+            let mut cells = gesture.base.clone();
+            match gesture.tool {
+                SelectionTool::Rectangle => {
+                    let (left, top, right, bottom) = Selection {
+                        start: gesture.start,
+                        end: point,
+                    }
+                    .bounds();
+                    cells.extend((top..=bottom).flat_map(|y| (left..=right).map(move |x| (x, y))));
+                }
+                SelectionTool::Lasso => cells.extend(gesture.painted.iter().copied()),
+            }
+            self.set_mask_selection(cells, stroke);
+        }
+    }
+
+    fn finish_selection_gesture(&mut self) {
+        self.selection_gesture = None;
+        if let Some(selection) = self.selection {
+            let (left, top, _, _) = selection.bounds();
+            self.cursor = (left, top);
+        }
     }
 
     fn selection_cells(&self, selection: Selection) -> Result<Vec<Cell>, String> {
@@ -709,13 +908,16 @@ impl Editor {
         let mut cells = Vec::new();
         for y in top..=bottom {
             for x in left..=right {
-                cells.push(
-                    *self
-                        .doc
-                        .canvas
-                        .get(x, y)
-                        .ok_or("Selection is outside the canvas")?,
-                );
+                let cell = self
+                    .doc
+                    .canvas
+                    .get(x, y)
+                    .ok_or("Selection is outside the canvas")?;
+                cells.push(if self.is_cell_selected(x, y) {
+                    *cell
+                } else {
+                    Cell::default()
+                });
             }
         }
         Ok(cells)
@@ -724,11 +926,17 @@ impl Editor {
     fn begin_selection_drag(&mut self, anchor: (usize, usize)) -> Result<(), String> {
         let source = self.selection.ok_or("Select an area first")?;
         let cells = self.selection_cells(source)?;
+        let (left, top, _, _) = source.bounds();
+        let mask = self
+            .selection_mask
+            .as_ref()
+            .map(|mask| mask.iter().map(|&(x, y)| (x - left, y - top)).collect());
         self.selection_drag = Some(SelectionDrag {
             source,
             destination: source,
             anchor,
             cells,
+            mask,
         });
         Ok(())
     }
@@ -769,19 +977,51 @@ impl Editor {
             let (x, y, _, _) = drag.destination.bounds();
             if drag.source.bounds() != drag.destination.bounds() {
                 // Snapshot cells before clearing so overlapping moves retain every cell.
-                let clear = (top..=bottom)
-                    .flat_map(|y| (left..=right).map(move |x| (x, y, Cell::default())));
                 let width = right - left + 1;
+                let clear = (top..=bottom)
+                    .flat_map(|y| (left..=right).map(move |x| (x, y)))
+                    .filter(|&(x, y)| {
+                        drag.mask
+                            .as_ref()
+                            .map_or(true, |mask| mask.contains(&(x - left, y - top)))
+                    })
+                    .map(|(x, y)| (x, y, Cell::default()));
                 let place = drag
                     .cells
                     .into_iter()
                     .enumerate()
-                    .map(|(index, cell)| (x + index % width, y + index / width, cell));
+                    .filter_map(|(index, cell)| {
+                        let offset = (index % width, index / width);
+                        drag.mask
+                            .as_ref()
+                            .map_or(true, |mask| mask.contains(&offset))
+                            .then_some((x + offset.0, y + offset.1, cell))
+                    });
                 self.dirty |= self
                     .history
                     .paint_many(&mut self.doc.canvas, clear.chain(place));
             }
             self.selection = Some(drag.destination);
+            let (destination_left, destination_top, _, _) = drag.destination.bounds();
+            if drag.mask.is_some() {
+                let shift = |(px, py): (usize, usize)| {
+                    (
+                        (px + destination_left).saturating_sub(left),
+                        (py + destination_top).saturating_sub(top),
+                    )
+                };
+                self.selection_stroke = (
+                    shift(self.selection_stroke.0),
+                    shift(self.selection_stroke.1),
+                );
+            }
+            self.selection_mask = drag.mask.map(|mask| {
+                mask.into_iter()
+                    .map(|(offset_x, offset_y)| {
+                        (destination_left + offset_x, destination_top + offset_y)
+                    })
+                    .collect()
+            });
             self.cursor = (x, y);
         }
     }
@@ -795,10 +1035,10 @@ impl Editor {
         let Some(selection) = self.selection.filter(|_| self.selection_drag.is_none()) else {
             return false;
         };
-        let (left, top, right, bottom) = selection.bounds();
         let canvas = &self.doc.canvas;
-        let cells: Vec<_> = (top..=bottom)
-            .flat_map(|y| (left..=right).map(move |x| (x, y)))
+        let cells: Vec<_> = self
+            .selected_cells(selection)
+            .into_iter()
             .filter_map(|(x, y)| {
                 let mut cell = *canvas.get(x, y)?;
                 cell.fg = fg.unwrap_or(cell.fg);
@@ -848,9 +1088,16 @@ impl Editor {
     ) -> Result<bool, String> {
         self.gradient_direction = direction;
         self.gradient_reversed = reversed;
-        let Some(last) = self.last_gradient.filter(|last| {
-            Some(last.selection) == self.selection && last.revision == self.history.revision()
-        }) else {
+        let Some(last) = self
+            .last_gradient
+            .as_ref()
+            .filter(|last| {
+                Some(last.selection) == self.selection
+                    && last.selection_mask == self.selection_mask
+                    && last.revision == self.history.revision()
+            })
+            .cloned()
+        else {
             return Ok(false);
         };
         self.paint_gradient(last.pick, last.start, last.selection, Some(last.revision))
@@ -859,6 +1106,7 @@ impl Editor {
     fn gradient_line(&self, selection: Selection) -> ((usize, usize), (usize, usize)) {
         let (left, top, right, bottom) = selection.bounds();
         let (from, to) = match self.gradient_direction {
+            GradientDirection::Drag if self.selection_mask.is_some() => self.selection_stroke,
             GradientDirection::Drag => (selection.start, selection.end),
             GradientDirection::LeftToRight => ((left, top), (right, top)),
             GradientDirection::TopToBottom => ((left, top), (left, bottom)),
@@ -888,15 +1136,18 @@ impl Editor {
         let changes: Vec<_> = cells
             .into_iter()
             .enumerate()
-            .map(|(index, mut cell)| {
+            .filter_map(|(index, mut cell)| {
                 let point = (left + index % width, top + index / width);
+                if !self.is_cell_selected(point.0, point.1) {
+                    return None;
+                }
                 let color = gradient_at(start, pick.end, from, to, point, palette);
                 if pick.background {
                     cell.bg = color;
                 } else {
                     cell.fg = color;
                 }
-                (point.0, point.1, cell)
+                Some((point.0, point.1, cell))
             })
             .collect();
         let changed = match merge {
@@ -911,6 +1162,7 @@ impl Editor {
             pick,
             start,
             selection,
+            selection_mask: self.selection_mask.clone(),
             revision: self.history.revision(),
         });
         Ok(changed)
@@ -972,8 +1224,10 @@ impl Editor {
             text: text.clone(),
         });
         if cut {
-            let clear =
-                (top..=bottom).flat_map(|y| (left..=right).map(move |x| (x, y, Cell::default())));
+            let clear = self
+                .selected_cells(selection)
+                .into_iter()
+                .map(|(x, y)| (x, y, Cell::default()));
             self.dirty |= self.history.paint_many(&mut self.doc.canvas, clear);
         }
         Ok(text)
@@ -1025,6 +1279,7 @@ impl Editor {
             start: (x, y),
             end: (x + width - 1, y + height - 1),
         });
+        self.selection_mask = None;
         Ok(())
     }
 
@@ -1037,6 +1292,7 @@ impl Editor {
                 egui::Event::Text(text) | egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
                     if !text.is_empty() {
                         self.selection = None;
+                        self.selection_mask = None;
                     }
                     for ch in text.chars().filter(|ch| !ch.is_control()) {
                         if self.cursor.0 == width {
@@ -1126,6 +1382,7 @@ impl Editor {
                         _ => continue,
                     }
                     self.selection = None;
+                    self.selection_mask = None;
                     moved = true;
                 }
                 _ => {}
@@ -1941,6 +2198,7 @@ impl Editor {
                     for (label, format) in [
                         ("Export PNG...", image_export::Format::Png),
                         ("Export JPEG...", image_export::Format::Jpeg),
+                        ("Export WebP...", image_export::Format::WebP),
                     ] {
                         if ui.button(label)
                             .on_hover_text("Render the selection, or the full artwork when nothing is selected")
@@ -2033,12 +2291,25 @@ impl Editor {
                 ui.menu_button("Selection", |ui| {
                     if ui
                         .selectable_label(
-                            self.selecting && !self.eyedropper,
+                            self.selecting && !self.lasso_selecting && !self.eyedropper,
                             "Rectangular selection",
                         )
                         .clicked()
                     {
                         (self.selecting, self.eyedropper) = (true, false);
+                        self.lasso_selecting = false;
+                        ui.close();
+                        focus_canvas = true;
+                    }
+                    if ui
+                        .selectable_label(
+                            self.selecting && self.lasso_selecting && !self.eyedropper,
+                            "Lasso selection",
+                        )
+                        .clicked()
+                    {
+                        (self.selecting, self.eyedropper) = (true, false);
+                        self.lasso_selecting = true;
                         ui.close();
                         focus_canvas = true;
                     }
@@ -2046,10 +2317,12 @@ impl Editor {
                     if ui.button("Select all").clicked() {
                         ui.close();
                         (self.selecting, self.eyedropper) = (true, false);
+                        self.lasso_selecting = false;
                         self.selection = Some(Selection {
                             start: (0, 0),
                             end: (self.doc.canvas.width() - 1, self.doc.canvas.height() - 1),
                         });
+                        self.selection_mask = None;
                         self.cursor = (0, 0);
                         focus_canvas = true;
                     }
@@ -2059,6 +2332,8 @@ impl Editor {
                     {
                         ui.close();
                         self.selection = None;
+                        self.selection_mask = None;
+                        self.selection_gesture = None;
                         focus_canvas = true;
                     }
                 });
@@ -2417,13 +2692,14 @@ impl Editor {
                             }
                         }
                     }
-                    let bounded_point = |p: Pos2| {
+                    let canvas_width = self.doc.canvas.width();
+                    let canvas_height = self.doc.canvas.height();
+                    let bounded_point = move |p: Pos2| {
                         let (x, y) = point(p);
-                        (
-                            x.min(self.doc.canvas.width() - 1),
-                            y.min(self.doc.canvas.height() - 1),
-                        )
+                        (x.min(canvas_width - 1), y.min(canvas_height - 1))
                     };
+                    let additive_selection = ctx.input(|input| input.modifiers.command);
+                    let mut selection_interaction = false;
                     if !self.tdf_open
                         && !eyedropper
                         && response.drag_started_by(egui::PointerButton::Primary)
@@ -2432,10 +2708,14 @@ impl Editor {
                             .input(|input| input.pointer.press_origin())
                             .map(bounded_point)
                         {
-                            if self
-                                .selection
-                                .is_some_and(|selection| selection.contains(anchor.0, anchor.1))
+                            if self.selecting
+                                && (additive_selection
+                                    || !self.is_cell_selected(anchor.0, anchor.1))
                             {
+                                self.begin_selection_gesture(anchor, additive_selection);
+                                selection_interaction = true;
+                                response.request_focus();
+                            } else if self.is_cell_selected(anchor.0, anchor.1) {
                                 if let Err(error) = self.begin_selection_drag(anchor) {
                                     self.message = Some(error);
                                 }
@@ -2443,7 +2723,19 @@ impl Editor {
                         }
                     }
                     let moving_selection = self.selection_drag.is_some();
-                    if moving_selection {
+                    if self.selection_gesture.is_some() {
+                        selection_interaction = true;
+                        if let Some(pointer) = response
+                            .interact_pointer_pos()
+                            .or_else(|| ctx.input(|input| input.pointer.latest_pos()))
+                        {
+                            self.update_selection_gesture(bounded_point(pointer));
+                        }
+                        response.request_focus();
+                        if response.drag_stopped_by(egui::PointerButton::Primary) {
+                            self.finish_selection_gesture();
+                        }
+                    } else if moving_selection {
                         if let Some(pointer) = response
                             .interact_pointer_pos()
                             .or_else(|| ctx.input(|input| input.pointer.latest_pos()))
@@ -2459,7 +2751,29 @@ impl Editor {
                         if response.drag_stopped_by(egui::PointerButton::Primary) {
                             self.finish_selection_drag();
                         }
-                    } else if response.clicked() || response.dragged() {
+                    } else if response.clicked_by(egui::PointerButton::Primary)
+                        && self.selecting
+                        && !self.tdf_open
+                        && !eyedropper
+                    {
+                        if let Some(pointer) = response.interact_pointer_pos() {
+                            let point = bounded_point(pointer);
+                            if additive_selection || !self.is_cell_selected(point.0, point.1) {
+                                self.begin_selection_gesture(point, additive_selection);
+                                self.finish_selection_gesture();
+                            } else if let Some(selection) = self.selection {
+                                let (left, top, _, _) = selection.bounds();
+                                self.cursor = (left, top);
+                            }
+                            response.request_focus();
+                            selection_interaction = true;
+                        }
+                    }
+                    if !selection_interaction
+                        && !moving_selection
+                        && (response.clicked_by(egui::PointerButton::Primary)
+                            || response.dragged_by(egui::PointerButton::Primary))
+                    {
                         if let Some(pointer) = response.interact_pointer_pos() {
                             let (x, y) = point(pointer);
                             if self.tdf_open {
@@ -2471,43 +2785,16 @@ impl Editor {
                             } else if eyedropper {
                                 self.pick_color(x, y, false);
                                 response.request_focus();
-                            } else if response.clicked()
-                                && self
-                                    .selection
-                                    .is_some_and(|selection| selection.contains(x, y))
+                            } else if response.clicked_by(egui::PointerButton::Primary)
+                                && self.is_cell_selected(x, y)
                             {
                                 let (left, top, _, _) = self.selection.unwrap().bounds();
                                 self.cursor = (left, top);
                                 response.request_focus();
-                            } else if self.selecting {
-                                let end = (
-                                    x.min(self.doc.canvas.width() - 1),
-                                    y.min(self.doc.canvas.height() - 1),
-                                );
-                                if response.clicked() || response.drag_started() {
-                                    let start = if response.drag_started() {
-                                        ctx.input(|input| input.pointer.press_origin())
-                                            .map(point)
-                                            .unwrap_or(end)
-                                    } else {
-                                        end
-                                    };
-                                    let start = (
-                                        start.0.min(self.doc.canvas.width() - 1),
-                                        start.1.min(self.doc.canvas.height() - 1),
-                                    );
-                                    self.selection = Some(Selection { start, end });
-                                    response.request_focus();
-                                } else if let Some(selection) = &mut self.selection {
-                                    selection.end = end;
-                                }
-                                if let Some(selection) = self.selection {
-                                    let (left, top, _, _) = selection.bounds();
-                                    self.cursor = (left, top);
-                                }
                             } else if self.doc.canvas.get(x, y).is_some() {
                                 self.cursor = (x, y);
                                 self.selection = None;
+                                self.selection_mask = None;
                                 response.request_focus();
                                 self.dirty |=
                                     self.history.paint(&mut self.doc.canvas, x, y, self.brush);
@@ -2516,10 +2803,7 @@ impl Editor {
                         if !self.tdf_open && !eyedropper && response.hovered() && !moving_selection
                         {
                             if let Some((x, y)) = response.hover_pos().map(point) {
-                                if self
-                                    .selection
-                                    .is_some_and(|selection| selection.contains(x, y))
-                                {
+                                if self.is_cell_selected(x, y) {
                                     ctx.set_cursor_icon(egui::CursorIcon::Grab);
                                 }
                             }
@@ -2634,21 +2918,50 @@ impl Editor {
                         .or(self.selection)
                     {
                         let (left, top, right, bottom) = selection.bounds();
-                        let pos = response.rect.min
-                            + Vec2::new(left as f32 * size.x, top as f32 * size.y);
-                        let rect = Rect::from_min_size(
-                            pos,
-                            Vec2::new(
-                                (right - left + 1) as f32 * size.x,
-                                (bottom - top + 1) as f32 * size.y,
-                            ),
-                        );
-                        painter.rect_stroke(
-                            rect,
-                            0.0,
-                            (2.0, Color32::LIGHT_BLUE),
-                            egui::StrokeKind::Inside,
-                        );
+                        let mask = self.selection_drag.as_ref().and_then(|drag| {
+                            drag.mask.as_ref().map(|mask| {
+                                let (mask_left, mask_top, _, _) = drag.destination.bounds();
+                                mask.iter()
+                                    .map(|&(x, y)| (mask_left + x, mask_top + y))
+                                    .collect::<HashSet<_>>()
+                            })
+                        });
+                        let mask = mask.as_ref().or(self.selection_mask.as_ref());
+                        if let Some(mask) = mask {
+                            for &(x, y) in mask {
+                                let pos = response.rect.min
+                                    + Vec2::new(x as f32 * size.x, y as f32 * size.y);
+                                let rect = Rect::from_min_size(pos, size);
+                                painter.rect_filled(
+                                    rect,
+                                    0.0,
+                                    Color32::from_rgba_unmultiplied(100, 180, 255, 48),
+                                );
+                                painter.rect_stroke(
+                                    rect,
+                                    0.0,
+                                    (0.75, Color32::LIGHT_BLUE),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        }
+                        if mask.is_none() {
+                            let pos = response.rect.min
+                                + Vec2::new(left as f32 * size.x, top as f32 * size.y);
+                            let rect = Rect::from_min_size(
+                                pos,
+                                Vec2::new(
+                                    (right - left + 1) as f32 * size.x,
+                                    (bottom - top + 1) as f32 * size.y,
+                                ),
+                            );
+                            painter.rect_stroke(
+                                rect,
+                                0.0,
+                                (2.0, Color32::LIGHT_BLUE),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                     }
                 })
             })
@@ -3026,7 +3339,9 @@ fn main() -> eframe::Result {
         Ok(cli::Command::Edit { path, encoding }) => (path, encoding),
         command => {
             #[cfg(windows)]
-            cli::attach_parent_console();
+            if !matches!(&command, Ok(cli::Command::Mcp { .. })) {
+                cli::attach_parent_console();
+            }
             std::process::exit(cli::run(command, font_definitions()));
         }
     };
@@ -5969,6 +6284,12 @@ mod tests {
             },
         );
         click_text(&ctx, &mut editor, "Selection");
+        click_text(&ctx, &mut editor, "Lasso selection");
+        assert!(editor.selecting && editor.lasso_selecting);
+        click_text(&ctx, &mut editor, "Selection");
+        click_text(&ctx, &mut editor, "Rectangular selection");
+        assert!(editor.selecting && !editor.lasso_selecting);
+        click_text(&ctx, &mut editor, "Selection");
         click_text(&ctx, &mut editor, "Select all");
         assert!(editor.selecting);
         assert_eq!(editor.selection.unwrap().bounds(), (0, 0, 2, 1));
@@ -6264,6 +6585,7 @@ mod tests {
             "Save selection as...",
             "Export PNG...",
             "Export JPEG...",
+            "Export WebP...",
         ] {
             assert!(
                 output.shapes.iter().any(|shape| matches!(&shape.shape,
@@ -6580,6 +6902,233 @@ mod tests {
         assert_eq!(editor.doc.canvas, original);
         assert!(!editor.dirty);
         assert!(!editor.history.undo(&mut editor.doc.canvas));
+    }
+
+    #[test]
+    fn lasso_selection_follows_the_painted_pointer_path() {
+        let ctx = context();
+        let mut editor = Editor {
+            selecting: true,
+            lasso_selecting: true,
+            ..Default::default()
+        };
+        editor.doc.canvas = Canvas::new(8, 3).unwrap();
+        for x in 0..8 {
+            editor.doc.canvas.set(
+                x,
+                1,
+                Cell {
+                    ch: char::from(b'A' + x as u8),
+                    ..Cell::default()
+                },
+            );
+        }
+        let output = frame(&ctx, &mut editor, vec![]);
+        let start = canvas_cell_center(&output, 1, 1);
+        let end = canvas_cell_center(&output, 5, 1);
+        frame(
+            &ctx,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(start),
+                pointer_button(start, true),
+            ],
+        );
+        frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(end)]);
+        frame(&ctx, &mut editor, vec![pointer_button(end, false)]);
+
+        assert_eq!(editor.selection.unwrap().bounds(), (1, 1, 5, 1));
+        let mask = editor.selection_mask.as_ref().unwrap();
+        assert_eq!(mask.len(), 5);
+        assert!((1..=5).all(|x| mask.contains(&(x, 1))));
+        let clipboard = editor.copy_selection(true).unwrap();
+        assert_eq!(clipboard, "BCDEF");
+        assert_eq!(editor.doc.canvas.get(0, 1).unwrap().ch, 'A');
+        assert_eq!(editor.doc.canvas.get(6, 1).unwrap().ch, 'G');
+        assert!((1..=5).all(|x| editor.doc.canvas.get(x, 1).unwrap().ch == ' '));
+    }
+
+    #[test]
+    fn command_drag_adds_a_rectangle_without_selecting_the_gap() {
+        let ctx = context();
+        let mut editor = Editor {
+            selecting: true,
+            ..Default::default()
+        };
+        editor.doc.canvas = Canvas::new(7, 4).unwrap();
+        editor.selection = Some(Selection {
+            start: (0, 0),
+            end: (1, 0),
+        });
+        let output = frame(&ctx, &mut editor, vec![]);
+        let start = canvas_cell_center(&output, 4, 1);
+        let end = canvas_cell_center(&output, 5, 2);
+        frame_with_command(
+            &ctx,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+            ],
+        );
+        frame_with_command(&ctx, &mut editor, vec![egui::Event::PointerMoved(end)]);
+        frame_with_command(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+
+        let mask = editor.selection_mask.as_ref().unwrap();
+        assert_eq!(mask.len(), 6);
+        assert!(mask.contains(&(0, 0)));
+        assert!(mask.contains(&(1, 0)));
+        for y in 1..=2 {
+            for x in 4..=5 {
+                assert!(mask.contains(&(x, y)));
+            }
+        }
+        assert!(!mask.contains(&(3, 1)));
+        assert_eq!(editor.selection.unwrap().bounds(), (0, 0, 5, 2));
+    }
+
+    #[test]
+    fn command_drag_adds_a_lasso_stroke_to_the_current_selection() {
+        let ctx = context();
+        let mut editor = Editor {
+            selecting: true,
+            lasso_selecting: true,
+            selection: Some(Selection {
+                start: (0, 0),
+                end: (1, 0),
+            }),
+            ..Default::default()
+        };
+        editor.doc.canvas = Canvas::new(7, 3).unwrap();
+        let output = frame(&ctx, &mut editor, vec![]);
+        let start = canvas_cell_center(&output, 4, 1);
+        let end = canvas_cell_center(&output, 5, 1);
+        frame_with_command(
+            &ctx,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+            ],
+        );
+        frame_with_command(&ctx, &mut editor, vec![egui::Event::PointerMoved(end)]);
+        frame_with_command(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+
+        let mask = editor.selection_mask.as_ref().unwrap();
+        assert_eq!(mask.len(), 4);
+        assert!(mask.contains(&(0, 0)));
+        assert!(mask.contains(&(1, 0)));
+        assert!(mask.contains(&(4, 1)));
+        assert!(mask.contains(&(5, 1)));
+        assert!(!mask.contains(&(3, 1)));
+    }
+
+    #[test]
+    fn lasso_gradients_run_from_where_painting_started_to_where_it_stopped() {
+        let mut editor = Editor {
+            selecting: true,
+            lasso_selecting: true,
+            ..Default::default()
+        };
+        editor.doc.canvas = Canvas::new(8, 4).unwrap();
+        editor.brush.fg = Color::Rgb(255, 0, 0);
+        // Paint an L from the top right, down, then left.
+        editor.begin_selection_gesture((5, 0), false);
+        editor.update_selection_gesture((5, 2));
+        editor.update_selection_gesture((1, 2));
+        editor.finish_selection_gesture();
+        let pick = GradientPick {
+            background: false,
+            end: Color::Rgb(0, 0, 255),
+        };
+        let expect_stroke = |editor: &Editor, from: (usize, usize), to: (usize, usize)| {
+            let canvas = &editor.doc.canvas;
+            assert_eq!(
+                canvas.get(from.0, from.1).unwrap().fg,
+                Color::Rgb(255, 0, 0)
+            );
+            assert_eq!(canvas.get(to.0, to.1).unwrap().fg, Color::Rgb(0, 0, 255));
+            for y in 0..4 {
+                for x in 0..8 {
+                    if !editor.is_cell_selected(x, y) {
+                        assert_eq!(canvas.get(x, y).unwrap().fg, Cell::default().fg);
+                    }
+                }
+            }
+        };
+        editor.apply_gradient(pick, None).unwrap();
+        expect_stroke(&editor, (5, 0), (1, 2));
+
+        // Moving the selection carries the stroke direction with it.
+        editor.begin_selection_drag((5, 0)).unwrap();
+        editor.update_selection_drag((6, 1));
+        editor.finish_selection_drag();
+        editor.apply_gradient(pick, None).unwrap();
+        expect_stroke(&editor, (6, 1), (2, 3));
+    }
+
+    #[test]
+    fn moving_a_lasso_selection_leaves_unselected_cells_in_its_bounds_untouched() {
+        let mut editor = Editor::default();
+        editor.doc.canvas = Canvas::new(5, 2).unwrap();
+        for (x, ch) in [(0, 'A'), (1, 'H'), (2, 'B'), (3, 'X')] {
+            editor.doc.canvas.set(
+                x,
+                0,
+                Cell {
+                    ch,
+                    ..Cell::default()
+                },
+            );
+        }
+        editor.selection = Some(Selection {
+            start: (0, 0),
+            end: (2, 0),
+        });
+        editor.selection_mask = Some(HashSet::from([(0, 0), (2, 0)]));
+        editor.begin_selection_drag((0, 0)).unwrap();
+        editor.update_selection_drag((1, 0));
+        editor.finish_selection_drag();
+
+        assert_eq!(editor.doc.canvas.get(0, 0).unwrap().ch, ' ');
+        assert_eq!(editor.doc.canvas.get(1, 0).unwrap().ch, 'A');
+        assert_eq!(editor.doc.canvas.get(2, 0).unwrap().ch, ' ');
+        assert_eq!(editor.doc.canvas.get(3, 0).unwrap().ch, 'B');
+        assert_eq!(
+            editor.selection_mask.as_ref().unwrap(),
+            &HashSet::from([(1, 0), (3, 0)])
+        );
+        editor.undo();
+        assert_eq!(editor.doc.canvas.get(1, 0).unwrap().ch, 'H');
+        assert_eq!(editor.doc.canvas.get(2, 0).unwrap().ch, 'B');
     }
 
     #[test]

@@ -12,7 +12,8 @@ names and shortcuts.
 
 **Jump to:** [Setup](#get-set-up) · [Drawing](#create-draw-and-type) ·
 [Colors and gradients](#colors-and-attributes) · [Selections](#select-move-and-paste) ·
-[Files and export](#open-save-and-export) · [SAUCE](#sauce-credits) ·
+[Files and export](#open-save-and-export) · [MCP server](#draw-with-an-mcp-client) ·
+[SAUCE](#sauce-credits) ·
 [Workspace](#zoom-minimap-and-sidebar) · [TheDraw fonts](#lettering-with-thedraw-fonts)
 
 ## Get set up
@@ -106,7 +107,9 @@ is saved but not animated in the editor.
 ![Colors section with a selection active, showing the Gradient controls: follow drag, horizontal, vertical, and reverse](docs/images/colors-gradient.png)
 
 The brush color stays unchanged, so you can try other endpoints. The gradient
-normally follows the selection drag, including diagonals. **Select all** runs
+normally follows the selection drag, including diagonals. For a lasso or
+added selection, it runs in a straight line from where your latest stroke
+began to where it ended. **Select all** runs
 from top-left to bottom-right. Use the **Gradient** controls under the colors
 to follow the drag, run horizontally or vertically, or reverse the direction.
 If the selection and artwork haven't changed since the latest gradient,
@@ -120,8 +123,10 @@ color, characters, and attributes stay intact. Each gradient is one undo step.
 
 ## Select, move, and paste
 
-Choose **Selection > Rectangular selection** and drag. Use **Select all** or
-**Deselect** in the same menu.
+Choose **Selection > Rectangular selection** and drag a box, or choose
+**Lasso selection** and paint with the left mouse button held down. Hold
+**Ctrl** while dragging to add another area to the current selection
+(**Command** on macOS). Use **Select all** or **Deselect** in the same menu.
 
 | Task | How |
 | --- | --- |
@@ -153,16 +158,17 @@ changes. **Save selection as...** creates a separate cropped ANSI file with
 the selection's dimensions and artwork credits; it doesn't save or replace the
 full image.
 
-### Export PNG or JPEG
+### Export PNG, JPEG, or WebP
 
-Choose **File > Export PNG...** or **Export JPEG...**. The active selection
+Choose **File > Export PNG...**, **Export JPEG...**, or **Export WebP...**. The active selection
 is exported if there is one; otherwise, the whole canvas is exported. Keep the
 ANSI file for editing: exporting doesn't save changes or alter the artwork,
 selection, save path, or undo history.
 
 Exports render at 9 × 16 pixels per cell regardless of zoom. They include
 colors and attributes, with blink shown as steady text, but not the cursor,
-selection outline, sidebar, or SAUCE metadata. PNG preserves pixels; JPEG
+selection outline, sidebar, or SAUCE metadata. PNG and WebP are lossless and
+preserve pixels (WebP files are usually smaller); JPEG
 uses quality 90 and can soften details. Exports are limited to 32 megapixels;
 select a smaller area if needed. Missing display-font glyphs produce an error
 instead of a substituted glyph.
@@ -175,6 +181,7 @@ the editor:
 ```text
 adraw --png my-screen.ans        # writes my-screen.png
 adraw --jpeg art/*.ans           # writes art/<name>.jpg for each file
+adraw --webp my-screen.ans       # writes my-screen.webp
 ```
 
 Images are written beside their sources, **replacing existing images** with
@@ -184,6 +191,44 @@ above. Errors are reported per file; other files are still processed and the
 command exits with a non-zero status if any fail. Run `adraw --help` for
 options. Windows PowerShell and Command Prompt don't wait for ADraw; in
 scripts use `Start-Process adraw -ArgumentList '--png','my-screen.ans' -Wait`.
+
+### Draw with an MCP client
+
+ADraw can run as a local [Model Context Protocol](https://modelcontextprotocol.io/)
+server so an MCP-compatible AI client can create and inspect ANSI artwork. It
+runs without opening the editor; save the result and open it in ADraw when you
+want to continue editing.
+
+Configure the client to launch ADraw with a workspace folder that the server is
+allowed to access. For VS Code, add a server entry to `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "adraw": {
+      "type": "stdio",
+      "command": "C:\\Users\\you\\AppData\\Local\\Programs\\ADraw\\adraw.exe",
+      "args": ["--mcp", "--mcp-root", "C:\\Users\\you\\ANSI"]
+    }
+  }
+}
+```
+
+Replace both example paths with paths on your computer. On Linux or macOS, use
+the path to the `adraw` executable and a folder you own. Start or restart the
+MCP server from the client after editing its configuration.
+
+The server starts with a blank 80 × 25 canvas. Its tools can create and resize
+canvases, draw text or individual cells, fill rectangles, inspect cell regions,
+undo and redo, load or save ANSI files, and return a PNG preview. Coordinates
+are zero-based; drawing operations must fit on the canvas. Colors are written
+as `ansi:0`–`ansi:15`, `indexed:0`–`indexed:255`, or `rgb:R,G,B`. File paths
+must be relative to the configured root; absolute paths, `..` traversal, and
+paths resolving through a symlink outside that root are rejected. The root
+directory must already exist. Load and save calls require an explicit `cp437`
+or `utf8` encoding. Canvas dimensions are limited to one million cells, and
+individual drawing or inspection calls are limited to 50000 cells. Saving can
+replace an existing file in the workspace.
 
 ### Open from a file manager
 

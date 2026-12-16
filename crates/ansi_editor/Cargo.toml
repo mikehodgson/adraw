@@ -6,6 +6,7 @@ license = "MIT AND CC-BY-SA-4.0"
 
 [dependencies]
 ansi_core = { path = "../ansi_core" }
+base64 = "0.22"
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "persistence", "wayland", "web_screen_reader", "wgpu", "x11"] }
 egui_material_icons = "0.9"
 rfd = "0.18"
@@ -14,7 +15,7 @@ log = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 semver = "1"
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Keep Wayland client-side decorations and dynamic library loading.

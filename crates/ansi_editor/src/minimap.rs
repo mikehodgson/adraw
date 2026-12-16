@@ -585,6 +585,7 @@ mod tests {
                     },
                     anchor: (0, 0),
                     cells: vec![cell; 2],
+                    mask: None,
                 };
                 let mut rasterizer = Rasterizer::new(definitions());
                 let mut preview = Preview::new(&canvas, None, ice, size, &mut rasterizer);

@@ -8,17 +8,18 @@ use std::{
 
 pub const USAGE: &str = "\
 Usage: adraw [--utf8] [FILE]
-       adraw (--png | --jpeg) [--utf8] FILE...
+       adraw (--png | --jpeg | --webp) [--utf8] FILE...
 
-Without --png or --jpeg, open the editor, optionally loading FILE.
+Without --png, --jpeg, or --webp, open the editor, optionally loading FILE.
 
-With --png or --jpeg, convert ANSI art to rendered images without opening the
-editor. Each image is written beside its source with the same name and a .png
-or .jpg extension, replacing an existing image of that name.
+With --png, --jpeg, or --webp, convert ANSI art to rendered images without
+opening the editor. Each image is written beside its source with the same name
+and a .png, .jpg, or .webp extension, replacing an existing image of that name.
 
 Options:
   --png       Convert to PNG
   --jpeg      Convert to JPEG (alias: --jpg)
+  --webp      Convert to lossless WebP
   --utf8      Read input as UTF-8 instead of CP437
   -h, --help  Show this help";
 
@@ -34,14 +35,20 @@ pub enum Command {
         encoding: Encoding,
         inputs: Vec<PathBuf>,
     },
+    Mcp {
+        root: PathBuf,
+    },
 }
 
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut format = None;
     let mut encoding = Encoding::Cp437;
+    let mut mcp = false;
+    let mut mcp_root = None;
     let mut inputs = Vec::new();
     let mut options = true;
-    for arg in args {
+    let mut args = args.into_iter().peekable();
+    while let Some(arg) = args.next() {
         if options {
             match arg.to_str() {
                 Some("-h" | "--help") => return Ok(Command::Help),
@@ -49,14 +56,29 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     options = false;
                     continue;
                 }
-                Some(flag @ ("--png" | "--jpeg" | "--jpg")) => {
-                    let requested = if flag == "--png" {
-                        Format::Png
-                    } else {
-                        Format::Jpeg
+                Some("--mcp") => {
+                    mcp = true;
+                    continue;
+                }
+                Some("--mcp-root") => {
+                    if mcp_root.is_some() {
+                        return Err("Specify --mcp-root only once.".into());
+                    }
+                    let root = args.next().ok_or("--mcp-root requires a directory.")?;
+                    if root.is_empty() {
+                        return Err("--mcp-root requires a directory.".into());
+                    }
+                    mcp_root = Some(PathBuf::from(root));
+                    continue;
+                }
+                Some(flag @ ("--png" | "--jpeg" | "--jpg" | "--webp")) => {
+                    let requested = match flag {
+                        "--png" => Format::Png,
+                        "--webp" => Format::WebP,
+                        _ => Format::Jpeg,
                     };
                     if format.is_some_and(|format| format != requested) {
-                        return Err("Choose only one of --png or --jpeg.".into());
+                        return Err("Choose only one of --png, --jpeg, or --webp.".into());
                     }
                     format = Some(requested);
                     continue;
@@ -73,9 +95,22 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         }
         inputs.push(PathBuf::from(arg));
     }
+    if mcp {
+        if format.is_some() || !inputs.is_empty() || encoding != Encoding::Cp437 {
+            return Err("--mcp cannot be combined with conversion, files, or --utf8.".into());
+        }
+        return Ok(Command::Mcp {
+            root: mcp_root.ok_or("--mcp requires --mcp-root DIRECTORY.")?,
+        });
+    }
+    if mcp_root.is_some() {
+        return Err("--mcp-root can only be used with --mcp.".into());
+    }
     let Some(format) = format else {
         if inputs.len() > 1 {
-            return Err("Open one file at a time, or add --png or --jpeg to convert.".into());
+            return Err(
+                "Open one file at a time, or add --png, --jpeg, or --webp to convert.".into(),
+            );
         }
         return Ok(Command::Edit {
             path: inputs.pop(),
@@ -133,8 +168,9 @@ pub fn run(command: Result<Command, String>, definitions: FontDefinitions) -> i3
             encoding,
             inputs,
         }) => (format, encoding, inputs),
+        Ok(Command::Mcp { root }) => return crate::mcp::run(root, definitions),
         Ok(Command::Edit { .. }) => {
-            eprintln!("adraw: Add --png or --jpeg to convert files.\n\n{USAGE}");
+            eprintln!("adraw: Add --png, --jpeg, or --webp to convert files.\n\n{USAGE}");
             return 2;
         }
         Err(error) => {
@@ -213,6 +249,22 @@ mod tests {
         );
         assert_eq!(parse(args(&["a.ans", "--help"])).unwrap(), Command::Help);
         assert!(parse(args(&["--png", "--jpeg", "a.ans"])).is_err());
+        assert!(parse(args(&["--webp", "--png", "a.ans"])).is_err());
+        assert_eq!(
+            parse(args(&["--webp", "a.ans"])).unwrap(),
+            Command::Convert {
+                format: Format::WebP,
+                encoding: Encoding::Cp437,
+                inputs: vec!["a.ans".into()],
+            }
+        );
+        assert_eq!(
+            parse(args(&["--mcp", "--mcp-root", "art"])).unwrap(),
+            Command::Mcp { root: "art".into() }
+        );
+        assert!(parse(args(&["--mcp"])).is_err());
+        assert!(parse(args(&["--mcp-root", "art"])).is_err());
+        assert!(parse(args(&["--mcp", "--mcp-root", "art", "file.ans"])).is_err());
         assert!(parse(args(&["--gif", "a.ans"])).is_err());
         assert!(parse(args(&["--png"])).is_err());
     }
@@ -245,7 +297,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let input = directory.path().join("my-screen.ans");
         std::fs::write(&input, b"\x1b[31mA\xdb").unwrap();
-        for format in [Format::Png, Format::Jpeg] {
+        for format in [Format::Png, Format::Jpeg, Format::WebP] {
             let output =
                 convert(&input, format, Encoding::Cp437, FontDefinitions::default()).unwrap();
             assert_eq!(

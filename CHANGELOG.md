@@ -9,6 +9,19 @@ requested.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
+### Added
+
+- Added Skybreak, Underground, and Outworld BBS example artwork.
+- Added a stdio MCP server (`adraw --mcp`) for LLM-assisted ANSI drawing,
+  previews, undo/redo, and workspace-restricted file access.
+- Added a lasso selection tool and Ctrl/Command-additive selection for both
+  lasso and rectangular selections. Follow-drag gradients on these selections
+  run from where the latest stroke began to where it ended.
+- Added lossless WebP image export with **File > Export WebP...** and
+  `adraw --webp`.
+
 ## [0.5.1] - 2026-11-27
 
 ### Added
@@ -128,7 +141,8 @@ requested.
 - A user guide, per-user Windows installer, portable ZIP, checksums, and
   automatic GitHub releases from explicitly pushed version tags.
 
-[Unreleased]: https://github.com/mikehodgson/adraw/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/mikehodgson/adraw/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/mikehodgson/adraw/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/mikehodgson/adraw/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/mikehodgson/adraw/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/mikehodgson/adraw/compare/v0.3.0...v0.4.0
