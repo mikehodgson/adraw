@@ -23,7 +23,6 @@ requested.
 
 ### Added
 
-- Added Skybreak, Underground, and Outworld BBS example artwork.
 - Added a stdio MCP server (`adraw --mcp`) for LLM-assisted ANSI drawing,
   previews, undo/redo, and workspace-restricted file access.
 - Added a lasso selection tool and Ctrl/Command-additive selection for both
