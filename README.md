@@ -37,7 +37,7 @@ the [User guide](USER_GUIDE.md) for platform setup and security prompts.
 - Selections, drag-to-move, styled copy/paste, undo/redo, and selection-only saves.
 - A persistent TheDraw TDF font library with searchable selection and text previews.
 - Proportional zoom and a reorderable, collapsible sidebar.
-- ANSI file loading/saving and SAUCE artwork credits.
+- ANSI and Maximus MECCA artwork loading/saving, including SAUCE credits.
 - Rendered PNG, JPEG, and WebP exports of the full artwork or active selection, plus
   command-line conversion (`adraw --png my-screen.ans`).
 - **Open with ADraw** for `.ans` and `.asc` files from Explorer, Linux file

@@ -1,10 +1,23 @@
 use crate::canvas::{Attributes, Canvas, Cell, Color, DEFAULT_WIDTH, MAX_CELLS};
 use crate::encoding::{decode_cp437, encode_char, Encoding};
 use crate::sauce::{self, Sauce};
+use std::collections::BTreeMap;
 
 pub struct Document {
     pub canvas: Canvas,
     pub sauce: Option<Sauce>,
+    // Original unsupported MECCA directives, keyed by (row, column).
+    pub(crate) mecca_tags: BTreeMap<(usize, usize), Vec<u8>>,
+}
+
+impl Document {
+    pub fn new(canvas: Canvas, sauce: Option<Sauce>) -> Self {
+        Self {
+            canvas,
+            sauce,
+            mecca_tags: BTreeMap::new(),
+        }
+    }
 }
 
 fn number(params: &[u16], index: usize, default: usize) -> usize {
@@ -282,7 +295,7 @@ fn parse_art(
             .resize(width, used_height)
             .map_err(|e| e.to_string())?;
     }
-    Ok(Document { canvas, sauce })
+    Ok(Document::new(canvas, sauce))
 }
 
 fn ensure_row(canvas: &mut Canvas, row: usize) -> Result<(), String> {
@@ -397,10 +410,7 @@ pub fn save_region(
         }
     }
     save(
-        &Document {
-            canvas,
-            sauce: Some(document.sauce.clone().unwrap_or_default()),
-        },
+        &Document::new(canvas, Some(document.sauce.clone().unwrap_or_default())),
         encoding,
     )
 }
@@ -411,10 +421,7 @@ mod tests {
 
     #[test]
     fn automatic_dimensions_follow_sauce_or_eighty_columns_and_rendered_rows() {
-        let doc = Document {
-            canvas: Canvas::new(4, 3).unwrap(),
-            sauce: Some(Sauce::default()),
-        };
+        let doc = Document::new(Canvas::new(4, 3).unwrap(), Some(Sauce::default()));
         let mut bytes = save(&doc, Encoding::Cp437).unwrap();
         let loaded = load_auto(&bytes, Encoding::Cp437).unwrap();
         assert_eq!((loaded.canvas.width(), loaded.canvas.height()), (4, 3));
@@ -485,10 +492,7 @@ mod tests {
                 },
             );
         }
-        let doc = Document {
-            canvas,
-            sauce: Some(Sauce::default()),
-        };
+        let doc = Document::new(canvas, Some(Sauce::default()));
         let bytes = save(&doc, Encoding::Cp437).unwrap();
         let loaded = load(&bytes, Encoding::Cp437, 80, 25).unwrap();
         assert_eq!(doc.canvas, loaded.canvas);
@@ -509,10 +513,7 @@ mod tests {
                 );
             }
         }
-        let doc = Document {
-            canvas,
-            sauce: Some(Sauce::default()),
-        };
+        let doc = Document::new(canvas, Some(Sauce::default()));
         let bytes = save(&doc, Encoding::Cp437).unwrap();
         let (art, _) = sauce::parse(&bytes).unwrap();
         let mut i = 0;
@@ -562,10 +563,7 @@ mod tests {
                 ..Cell::default()
             },
         );
-        let doc = Document {
-            canvas,
-            sauce: None,
-        };
+        let doc = Document::new(canvas, None);
         let bytes = save(&doc, Encoding::Utf8).unwrap();
         assert_eq!(
             load(&bytes, Encoding::Utf8, 3, 1).unwrap().canvas,
@@ -610,10 +608,7 @@ mod tests {
         metadata.author = "Artist".into();
         metadata.group = "Group".into();
         metadata.comments = vec!["Export test".into()];
-        let doc = Document {
-            canvas,
-            sauce: Some(metadata),
-        };
+        let doc = Document::new(canvas, Some(metadata));
         for encoding in [Encoding::Cp437, Encoding::Utf8] {
             let bytes = save_region(&doc, encoding, 10, 5, 3, 2).unwrap();
             let loaded = load(&bytes, encoding, 80, 25).unwrap();
@@ -630,10 +625,7 @@ mod tests {
 
     #[test]
     fn region_export_records_dimensions_without_source_metadata_and_validates_bounds() {
-        let mut doc = Document {
-            canvas: Canvas::new(4, 3).unwrap(),
-            sauce: None,
-        };
+        let mut doc = Document::new(Canvas::new(4, 3).unwrap(), None);
         doc.canvas.set(
             3,
             2,

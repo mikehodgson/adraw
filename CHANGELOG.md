@@ -9,6 +9,16 @@ requested.
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-19
+
+### Added
+
+- Open and save static Maximus MECCA (`.mec`) artwork, including Imperator BBS
+  256-color and 24-bit RGB extensions, `[endcolor]` closures for extended
+  colors, and graphics-only sections. Unsupported tags are shown as text and
+  preserved on save, and palette colors use classic Maximus tags when
+  representable.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added
@@ -141,7 +151,8 @@ requested.
 - A user guide, per-user Windows installer, portable ZIP, checksums, and
   automatic GitHub releases from explicitly pushed version tags.
 
-[Unreleased]: https://github.com/mikehodgson/adraw/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/mikehodgson/adraw/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/mikehodgson/adraw/compare/v0.6.0...v0.6.5
 [0.6.0]: https://github.com/mikehodgson/adraw/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/mikehodgson/adraw/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/mikehodgson/adraw/compare/v0.4.0...v0.5.0

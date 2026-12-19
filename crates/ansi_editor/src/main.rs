@@ -309,10 +309,10 @@ impl Default for Editor {
             sidebar_collapsed: Vec::new(),
             minimap_visible: false,
             minimap: minimap::Minimap::default(),
-            doc: Document {
-                canvas: Canvas::new(DEFAULT_WIDTH, DEFAULT_HEIGHT).unwrap(),
-                sauce: Some(Sauce::default()),
-            },
+            doc: Document::new(
+                Canvas::new(DEFAULT_WIDTH, DEFAULT_HEIGHT).unwrap(),
+                Some(Sauce::default()),
+            ),
             history: History::default(),
             brush: Cell {
                 ch: '█',
@@ -614,10 +614,7 @@ impl Editor {
     fn new_image(&mut self) {
         match Canvas::new(DEFAULT_WIDTH, DEFAULT_HEIGHT) {
             Ok(canvas) => {
-                self.doc = Document {
-                    canvas,
-                    sauce: Some(Sauce::default()),
-                };
+                self.doc = Document::new(canvas, Some(Sauce::default()));
                 self.path = None;
                 self.width = DEFAULT_WIDTH;
                 self.height = DEFAULT_HEIGHT;
@@ -635,7 +632,7 @@ impl Editor {
 
     fn open(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("ANSI art", &["ans", "asc"])
+            .add_filter("Artwork", &["ans", "asc", "mec", "MEC"])
             .pick_file()
         else {
             return;
@@ -646,7 +643,7 @@ impl Editor {
     fn open_path(&mut self, path: PathBuf) {
         let result = std::fs::read(&path)
             .map_err(|e| format!("Could not read file: {e}"))
-            .and_then(|bytes| ans_io::load_auto(&bytes, self.encoding));
+            .and_then(|bytes| ansi_core::file_io::load(&path, &bytes, self.encoding));
         match result {
             Ok(doc) => {
                 self.width = doc.canvas.width();
@@ -675,7 +672,29 @@ impl Editor {
             self.path.clone()
         };
         let Some(path) = path else { return };
-        let result = ans_io::save(&self.doc, self.encoding).and_then(|bytes| {
+        self.save_path(path);
+    }
+
+    fn save_as_mecca(&mut self) {
+        let Some(mut path) = rfd::FileDialog::new()
+            .add_filter("MECCA source", &["mec"])
+            .set_file_name("art.mec")
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("mec");
+        }
+        if !ansi_core::mec::matches_path(&path) {
+            self.message = Some("Use the .mec extension to save MECCA source.".into());
+            return;
+        }
+        self.save_path(path);
+    }
+
+    fn save_path(&mut self, path: PathBuf) {
+        let result = ansi_core::file_io::save(&path, &self.doc, self.encoding).and_then(|bytes| {
             std::fs::write(&path, bytes).map_err(|e| format!("Could not save file: {e}"))
         });
         match result {
@@ -693,10 +712,7 @@ impl Editor {
         if right >= self.doc.canvas.width() || bottom >= self.doc.canvas.height() {
             return Err("Selection is outside the canvas".into());
         }
-        let mut doc = Document {
-            canvas: self.doc.canvas.clone(),
-            sauce: self.doc.sauce.clone(),
-        };
+        let mut doc = Document::new(self.doc.canvas.clone(), self.doc.sauce.clone());
         for y in top..=bottom {
             for x in left..=right {
                 if !self.is_cell_selected(x, y) {
@@ -2181,6 +2197,10 @@ impl Editor {
                     if ui.button("Save as...").clicked() {
                         ui.close();
                         self.save(true);
+                    }
+                    if ui.button("Save as MECCA...").clicked() {
+                        ui.close();
+                        self.save_as_mecca();
                     }
                     if ui
                         .add_enabled(
@@ -6425,13 +6445,55 @@ mod tests {
     }
 
     #[test]
+    fn mecca_open_and_save_preserve_format_and_leave_invalid_edits_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("screen.MEC");
+        std::fs::write(&path, b"[v4color idx:42 rgb:0001ff]\xdb").unwrap();
+        let mut editor = Editor {
+            encoding: Encoding::Utf8,
+            ..Default::default()
+        };
+        editor.open_path(path.clone());
+        let original = *editor.doc.canvas.get(0, 0).unwrap();
+        assert_eq!(original.ch, '\u{2588}');
+        assert_eq!(original.bg, Color::Rgb(0, 1, 255));
+        editor.doc.canvas.set(
+            0,
+            0,
+            Cell {
+                ch: '[',
+                ..original
+            },
+        );
+        editor.dirty = true;
+        editor.save(false);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"[v4color idx:42 rgb:0001ff][["));
+        assert!(!editor.dirty);
+        editor.doc.canvas.set(
+            0,
+            0,
+            Cell {
+                ch: '\u{03bb}',
+                ..original
+            },
+        );
+        editor.dirty = true;
+        editor.save(false);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(editor.dirty);
+        assert!(editor
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("not printable CP437"));
+    }
+
+    #[test]
     fn opening_files_replaces_dimensions_and_new_images_restore_defaults() {
         let directory = tempfile::tempdir().unwrap();
         let metadata_path = directory.path().join("metadata.ans");
-        let doc = Document {
-            canvas: Canvas::new(4, 3).unwrap(),
-            sauce: Some(Sauce::default()),
-        };
+        let doc = Document::new(Canvas::new(4, 3).unwrap(), Some(Sauce::default()));
         std::fs::write(&metadata_path, ans_io::save(&doc, Encoding::Cp437).unwrap()).unwrap();
         let plain_path = directory.path().join("plain.ans");
         std::fs::write(&plain_path, b"\x1b[30;1HX").unwrap();

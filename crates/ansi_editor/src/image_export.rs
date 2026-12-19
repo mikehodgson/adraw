@@ -182,10 +182,7 @@ mod tests {
 
     #[test]
     fn native_rendering_preserves_colors_attributes_and_reverse_selections() {
-        let mut doc = Document {
-            canvas: Canvas::new(3, 2).unwrap(),
-            sauce: Some(Sauce::default()),
-        };
+        let mut doc = Document::new(Canvas::new(3, 2).unwrap(), Some(Sauce::default()));
         let mut record = [0; 128];
         record[..7].copy_from_slice(b"SAUCE00");
         record[105] = 1;
@@ -237,10 +234,7 @@ mod tests {
             FontDefinitions::default()
         )
         .is_err());
-        let large = Document {
-            canvas: Canvas::new(1000, 1000).unwrap(),
-            sauce: None,
-        };
+        let large = Document::new(Canvas::new(1000, 1000).unwrap(), None);
         assert!(render(&large, None, FontDefinitions::default())
             .unwrap_err()
             .contains("32 megapixels"));

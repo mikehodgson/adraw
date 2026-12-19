@@ -646,10 +646,7 @@ mod tests {
                 },
             },
         );
-        let doc = Document {
-            canvas,
-            sauce: None,
-        };
+        let doc = Document::new(canvas, None);
         let fonts = definitions();
         let expected = image_export::render(&doc, None, fonts.clone()).unwrap();
         let mut rasterizer = Rasterizer::new(fonts);

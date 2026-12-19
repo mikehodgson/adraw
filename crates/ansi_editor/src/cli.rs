@@ -1,5 +1,5 @@
 use crate::image_export::{self, Format};
-use ansi_core::{ans_io, encoding::Encoding};
+use ansi_core::{encoding::Encoding, file_io};
 use eframe::egui::FontDefinitions;
 use std::{
     ffi::OsString,
@@ -12,7 +12,7 @@ Usage: adraw [--utf8] [FILE]
 
 Without --png, --jpeg, or --webp, open the editor, optionally loading FILE.
 
-With --png, --jpeg, or --webp, convert ANSI art to rendered images without
+With --png, --jpeg, or --webp, convert ANSI or MECCA art to rendered images without
 opening the editor. Each image is written beside its source with the same name
 and a .png, .jpg, or .webp extension, replacing an existing image of that name.
 
@@ -20,7 +20,7 @@ Options:
   --png       Convert to PNG
   --jpeg      Convert to JPEG (alias: --jpg)
   --webp      Convert to lossless WebP
-  --utf8      Read input as UTF-8 instead of CP437
+  --utf8      Read ANSI input as UTF-8 instead of CP437
   -h, --help  Show this help";
 
 #[derive(Debug, PartialEq)]
@@ -118,7 +118,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         });
     };
     if inputs.is_empty() {
-        return Err("Name at least one ANSI file to convert.".into());
+        return Err("Name at least one artwork file to convert.".into());
     }
     Ok(Command::Convert {
         format,
@@ -150,7 +150,7 @@ pub fn convert(
 ) -> Result<PathBuf, String> {
     let output = output_path(input, format)?;
     let bytes = std::fs::read(input).map_err(|error| format!("Could not read file: {error}"))?;
-    let doc = ans_io::load_auto(&bytes, encoding)?;
+    let doc = file_io::load(input, &bytes, encoding)?;
     let image = image_export::render(&doc, None, definitions)?;
     image_export::save(&output, image, format)?;
     Ok(output)

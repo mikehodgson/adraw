@@ -148,8 +148,8 @@ be saved safely in CP437 ANSI; choose UTF-8 if ADraw reports this. The bundled
 IBM VGA 9x16 font displays CP437; other Unicode glyphs use system fallback
 fonts and may look different across systems.
 
-**File > Open...** loads `.ans` or `.asc` artwork. The file's SAUCE dimensions
-take precedence; without a width, ADraw uses 80 columns, and without a height it
+**File > Open...** loads `.ans`, `.asc`, or Maximus MECCA `.mec` artwork.
+The file's SAUCE dimensions take precedence; without a width, ADraw uses 80 columns, and without a height it
 infers the rendered rows. Trailing line breaks don't add empty rows; an empty
 file opens at 80 × 1.
 
@@ -157,6 +157,28 @@ Use **File > Save as...** to choose an ANSI file, then **Save** for subsequent
 changes. **Save selection as...** creates a separate cropped ANSI file with
 the selection's dimensions and artwork credits; it doesn't save or replace the
 full image.
+
+Use **File > Save as MECCA...** to write a `.mec` source file, then **Save**
+to update it. MECCA always uses CP437, regardless of **File > Encoding**.
+The original 16 foreground colors and eight dark background colors are saved
+with standard Maximus color tags, even when selected as indexes 0–15 from the
+256-color palette. Bright backgrounds, indexes 16–255, and 24-bit RGB use
+Imperator BBS's `v4color` extension. Classic colors paired with an extended
+color are written as equivalent palette indexes. MECCA cannot save bold,
+inverse, underline, or blink combined with extended colors; use ANSI for
+those styles.
+
+ADraw renders MECCA source artwork, not compiled BBS display files.
+Graphics section markers `[color]` and `[endcolor]` (or `[colour]` and
+`[endcolour]`) don't change classic colors. After `[v4color]`, however,
+`[endcolor]` restores the previous style in ADraw. Saved files close extended
+color runs and explicitly set the next style for compatibility with Imperator
+versions that don't reset the style at `[endcolor]`. Unsupported tags appear
+as text in ADraw. Saving to `.mec` writes intact imported tags as-is so the
+BBS can interpret them. Originally escaped brackets and edited tag text
+are saved as literal artwork. Malformed supported tags still raise an error.
+When compiling a `.mec` for a BBS, use a terminal width that fits the artwork;
+SAUCE dimensions are used by ADraw, not by the MECCA compiler.
 
 ### Export PNG, JPEG, or WebP
 
@@ -180,6 +202,7 @@ the editor:
 
 ```text
 adraw --png my-screen.ans        # writes my-screen.png
+adraw --png my-screen.mec        # renders a CP437 MECCA source file
 adraw --jpeg art/*.ans           # writes art/<name>.jpg for each file
 adraw --webp my-screen.ans       # writes my-screen.webp
 ```
@@ -220,7 +243,7 @@ MCP server from the client after editing its configuration.
 
 The server starts with a blank 80 × 25 canvas. Its tools can create and resize
 canvases, draw text or individual cells, fill rectangles, inspect cell regions,
-undo and redo, load or save ANSI files, and return a PNG preview. Coordinates
+undo and redo, load or save ANSI and MECCA files, and return a PNG preview. Coordinates
 are zero-based; drawing operations must fit on the canvas. Colors are written
 as `ansi:0`–`ansi:15`, `indexed:0`–`indexed:255`, or `rgb:R,G,B`. File paths
 must be relative to the configured root; absolute paths, `..` traversal, and

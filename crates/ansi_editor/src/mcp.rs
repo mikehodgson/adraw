@@ -1,6 +1,6 @@
 use crate::{glyph, image_export};
 use ansi_core::{
-    ans_io::{self, Document},
+    ans_io::Document,
     canvas::{Canvas, Cell, Color, History},
     encoding::Encoding,
 };
@@ -38,10 +38,10 @@ impl Server {
         }
         Ok(Self {
             root,
-            document: Document {
-                canvas: Canvas::new(80, 25).map_err(|error| error.to_string())?,
-                sauce: None,
-            },
+            document: Document::new(
+                Canvas::new(80, 25).map_err(|error| error.to_string())?,
+                None,
+            ),
             history: History::default(),
             fonts,
         })
@@ -92,10 +92,10 @@ impl Server {
             "new_canvas" => {
                 let width = number(args, "width")?;
                 let height = number(args, "height")?;
-                self.document = Document {
-                    canvas: Canvas::new(width, height).map_err(|error| error.to_string())?,
-                    sauce: None,
-                };
+                self.document = Document::new(
+                    Canvas::new(width, height).map_err(|error| error.to_string())?,
+                    None,
+                );
                 self.history = History::default();
                 Ok(text_content(format!(
                     "Created a {width} x {height} canvas."
@@ -290,7 +290,12 @@ impl Server {
                         "File exceeds the {MAX_INPUT_BYTES}-byte MCP load limit."
                     ));
                 }
-                let document = ans_io::load_auto(&bytes, encoding)?;
+                let document = ansi_core::file_io::load(&path, &bytes, encoding)?;
+                let actual_encoding = if ansi_core::mec::matches_path(&path) {
+                    Encoding::Cp437
+                } else {
+                    encoding
+                };
                 let width = document.canvas.width();
                 let height = document.canvas.height();
                 self.document = document;
@@ -298,19 +303,24 @@ impl Server {
                 Ok(text_content(format!(
                     "Loaded {} ({width} x {height}) using {}.",
                     path.strip_prefix(&self.root).unwrap_or(&path).display(),
-                    encoding_name(encoding)
+                    encoding_name(actual_encoding)
                 )))
             }
             "save_file" => {
                 let path = self.resolve_path(string(args, "path")?, true)?;
                 let encoding = parse_encoding(string(args, "encoding")?)?;
-                let bytes = ans_io::save(&self.document, encoding)?;
+                let bytes = ansi_core::file_io::save(&path, &self.document, encoding)?;
+                let actual_encoding = if ansi_core::mec::matches_path(&path) {
+                    Encoding::Cp437
+                } else {
+                    encoding
+                };
                 std::fs::write(&path, bytes)
                     .map_err(|error| format!("Could not save file: {error}"))?;
                 Ok(text_content(format!(
                     "Saved {} using {}.",
                     path.strip_prefix(&self.root).unwrap_or(&path).display(),
-                    encoding_name(encoding)
+                    encoding_name(actual_encoding)
                 )))
             }
             "render_png" => self.render_png(args),
@@ -350,15 +360,9 @@ impl Server {
                     );
                 }
             }
-            Document {
-                canvas,
-                sauce: self.document.sauce.clone(),
-            }
+            Document::new(canvas, self.document.sauce.clone())
         } else {
-            Document {
-                canvas: self.document.canvas.clone(),
-                sauce: self.document.sauce.clone(),
-            }
+            Document::new(self.document.canvas.clone(), self.document.sauce.clone())
         };
         let image = image_export::render(&document, None, self.fonts.clone())?;
         let mut cursor = io::Cursor::new(Vec::new());
@@ -523,7 +527,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "load_file",
-            "description": "Load an ANSI/ASC file relative to the configured workspace root. Choose encoding explicitly: cp437 or utf8.",
+            "description": "Load an ANSI/ASC or MECCA (.mec) artwork file relative to the configured workspace root. Choose cp437 or utf8 for ANSI/ASC; MECCA is always CP437.",
             "inputSchema": object_schema(json!({
                 "path": {"type": "string"},
                 "encoding": {"type": "string", "enum": ["cp437", "utf8"]}
@@ -531,7 +535,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "save_file",
-            "description": "Save the current canvas as ANSI/ASC relative to the configured workspace root. Existing SAUCE fields are preserved. Choose encoding explicitly: cp437 or utf8.",
+            "description": "Save the current canvas as ANSI/ASC or MECCA (.mec) relative to the configured workspace root. Existing SAUCE fields are preserved. Choose cp437 or utf8 for ANSI/ASC; MECCA is always CP437.",
             "inputSchema": object_schema(json!({
                 "path": {"type": "string"},
                 "encoding": {"type": "string", "enum": ["cp437", "utf8"]}
